@@ -850,15 +850,17 @@ static int cs_8409_capture_pcm_prepare(struct hda_pcm_stream *hinfo,
 
 
 // another copied routine as this is local to hda_jack.c
+// NOTE 2026-12: codec->jacktbl changed from a struct snd_array to a
+// linked list (head/tail pointers jacktbl/jacktbl_last + jacktbl_used
+// count) in mainline between kernel 7.3.5 and 7.3.8 - ported accordingly.
 static struct hda_jack_tbl *
 cs8409_any_jack_tbl_get_from_nid(struct hda_codec *codec, hda_nid_t nid)
 {
-        struct hda_jack_tbl *jack = codec->jacktbl.list;
-        int i;
+        struct hda_jack_tbl *jack;
 
-        if (!nid || !jack)
+        if (!nid)
                 return NULL;
-        for (i = 0; i < codec->jacktbl.used; i++, jack++)
+        for (jack = codec->jacktbl; jack; jack = jack->next)
                 if (jack->nid == nid)
                         return jack;
         return NULL;
@@ -879,7 +881,7 @@ cs_8409_hda_jack_tbl_new(struct hda_codec *codec, hda_nid_t nid, int dev_id)
 
         if (jack)
                 return jack;
-        jack = snd_array_new(&codec->jacktbl);
+        jack = kzalloc(sizeof(*jack), GFP_KERNEL);
         if (!jack)
                 return NULL;
         jack->nid = nid;
@@ -897,12 +899,18 @@ cs_8409_hda_jack_tbl_new(struct hda_codec *codec, hda_nid_t nid, int dev_id)
                  */
                 jack->jack_detect = existing_nid_jack->jack_detect;
         } else {
-                jack->tag = codec->jacktbl.used;
+                jack->tag = codec->jacktbl_used;
         }
         //// use this to prevent AC_VERB_GET_PIN_SENSE (f09) verbs being sent - not seen in OSX logs
         // well it does but it also makes the jack seem permanently connected
         // now going with Dell style fixup
         //jack->phantom_jack = 1;
+        if (codec->jacktbl_last)
+                codec->jacktbl_last->next = jack;
+        else
+                codec->jacktbl = jack;
+        codec->jacktbl_last = jack;
+        codec->jacktbl_used++;
         return jack;
 }
 
@@ -927,11 +935,11 @@ cs_8409_find_callback_from_list(struct hda_jack_tbl *jack,
 // quick debug callback list function
 void cs_8409_dump_callback(struct hda_codec *codec)
 {
-        struct hda_jack_tbl *jack = codec->jacktbl.list;
-        int i;
+        struct hda_jack_tbl *jack;
+        int i = 0;
         struct hda_jack_callback *cb;
 
-        for (i = 0; i < codec->jacktbl.used; i++, jack++) {
+        for (jack = codec->jacktbl; jack; jack = jack->next, i++) {
                 for (cb = jack->callback; cb; cb = cb->next) {
 		        printk("snd_hda_intel: cs_8409_dump_callback jack num %d nid 0x%02x tag 0x%08x func %pF\n",i,jack->nid,jack->tag,cb->func);
                 }
@@ -3039,7 +3047,7 @@ static int cs8409_apple(struct hda_codec *codec)
 
         // the jack detect enable callback can be either in PRE_PROBE or PROBE phase
 
-        myprintk("snd_hda_intel: cs 8409 jack used %d\n",codec->jacktbl.used);
+        myprintk("snd_hda_intel: cs 8409 jack used %d\n",codec->jacktbl_used);
 
         // we need to figure out how to setup the jack detect callback
         // not clear what nid should be used - 0x01 or 0x47
@@ -3047,7 +3055,7 @@ static int cs8409_apple(struct hda_codec *codec)
         // so far the tag seems to be 0x37
         //cs_8409_hda_jack_detect_enable_callback(codec, 0x01, 0, 0x37, cs_8409_cs42l83_callback);
 
-        //myprintk("snd_hda_intel: cs 8409 jack used callback %d\n",codec->jacktbl.used);
+        //myprintk("snd_hda_intel: cs 8409 jack used callback %d\n",codec->jacktbl_used);
 
 
         //      cs8409_pinmux_init(codec);
@@ -3131,7 +3139,7 @@ static int cs8409_apple(struct hda_codec *codec)
 	snd_hda_codec_set_name(codec, "CS8409/CS42L83");
 
 
-	myprintk("snd_hda_intel: cs 8409 jack used post %d\n",codec->jacktbl.used);
+	myprintk("snd_hda_intel: cs 8409 jack used post %d\n",codec->jacktbl_used);
 
 #ifdef MYSOUNDDEBUGFULL
 	cs_8409_dump_callback(codec);
